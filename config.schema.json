@@ -1,0 +1,69 @@
+{
+  "schema": {
+    "type": "object",
+    "properties": {
+      "estimate_lights": {
+        "type": "boolean",
+        "title": "Estimate lights",
+        "default": true,
+        "description": "Create a virtual power meter for lights that do not report power themselves."
+      },
+      "light_max_watts": {
+        "type": "number",
+        "title": "Light full-brightness watts",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 200,
+        "description": "Power used by a light at 100% brightness; dimming scales it down."
+      },
+      "estimate_fans": {
+        "type": "boolean",
+        "title": "Estimate fans",
+        "default": true,
+        "description": "Create a virtual power meter for fans that do not report power themselves."
+      },
+      "fan_full_speed_watts": {
+        "type": "number",
+        "title": "Fan full-speed watts",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 500,
+        "description": "Power used by a fan at full speed; speed scales it down."
+      },
+      "estimate_speakers": {
+        "type": "boolean",
+        "title": "Estimate speakers",
+        "default": true,
+        "description": "Create a virtual power meter for speakers that do not report power themselves."
+      },
+      "speaker_watts": {
+        "type": "number",
+        "title": "Speaker watts when on",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 200,
+        "description": "Power assumed while a speaker is on."
+      },
+      "interval_seconds": {
+        "type": "integer",
+        "title": "Integration interval (seconds)",
+        "default": 60,
+        "minimum": 10,
+        "maximum": 600,
+        "advanced": true,
+        "description": "How often estimated power is integrated into energy."
+      },
+      "excludedDevices": {
+        "title": "Excluded devices",
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "advanced": true,
+        "description": "Device ids to leave out of the estimate."
+      }
+    },
+    "required": []
+  }
+}
