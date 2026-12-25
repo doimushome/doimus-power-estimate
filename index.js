@@ -156,10 +156,6 @@ function wattsFor(entry, profile) {
   return profile.maxWatts * (clamp(scale, 0, 100) / 100);
 }
 
-function meterIdFor(sourceId) {
-  return `powerestimate-${sourceId}`;
-}
-
 function labelFor(entry) {
   return entry.name || entry.id;
 }
@@ -170,8 +166,8 @@ function ensureMeter(current, entry, profile) {
     const saved = current.data.meters[entry.id];
     meter = {
       sourceId: entry.id,
-      meterId: meterIdFor(entry.id),
-      energyKwh: saved && Number.isFinite(Number(saved.energyKwh)) ? Number(saved.energyKwh) : 0,
+      meterId: `powerestimate-${entry.id}`,
+      energyKwh: num(saved && saved.energyKwh, 0),
       watts: 0,
       lastPower: null,
       lastEnergy: null,
@@ -221,12 +217,7 @@ function viewFor(current) {
   for (const meter of current.meters.values()) {
     const entry = current.mirror.get(meter.sourceId);
     if (!entry || !meter.profile) continue;
-    items.push({
-      meter,
-      entry,
-      watts: meter.watts,
-      label: labelFor(entry),
-    });
+    items.push({ meter, watts: meter.watts, label: labelFor(entry) });
     totalWatts += meter.watts;
     totalEnergy += meter.energyKwh;
   }
@@ -349,11 +340,9 @@ function start(config, api) {
   };
 
   const initialView = { items: [], totalWatts: 0, totalEnergy: 0 };
-  const initialPatch = statusPatch(state, initialView);
-  state.api.registerDevice(statusDevice(
-    initialPatch,
-    state.enabled ? "No un-metered lights, fans or speakers found" : "Paused — power estimation is off",
-  ));
+  state.api.registerDevice(
+    statusDevice(statusPatch(state, initialView), subtitleFor(state, initialView)),
+  );
 
   state.disposers.push(
     api.onCommand((id, key, value) => {
@@ -442,7 +431,7 @@ function __setNow(fn) {
 }
 function __status() {
   if (!state) return null;
-  return { mirrored: state.mirror.size, meters: state.meters.size, enabled: state.enabled };
+  return { meters: state.meters.size };
 }
 
 module.exports = { start, setConfig, stop, __tick, __setNow, __status };
