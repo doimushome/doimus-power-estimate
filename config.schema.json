@@ -62,6 +62,50 @@
         "default": [],
         "advanced": true,
         "description": "Device ids to leave out of the estimate."
+      },
+      "house_meter": {
+        "type": "string",
+        "title": "Whole-home power meter",
+        "description": "The plug or meter that measures your home's total power. The night baseline is learned from it. Leave empty to use the highest-energy power meter on the hub.",
+        "discover": {
+          "action": "discover",
+          "params": { "kind": "house_meter" },
+          "labelKey": "label",
+          "valueKey": "value",
+          "hint": "Tap Scan to pick the meter that measures your whole home"
+        }
+      },
+      "always_on_appliances": {
+        "type": "array",
+        "title": "Always on at night",
+        "items": { "type": "string", "title": "Appliance" },
+        "default": [],
+        "description": "What stays connected overnight — e.g. fridge, modem, robot vacuum. This answers what's behind the night baseline."
+      },
+      "night_start_hour": {
+        "type": "integer",
+        "title": "Night window starts (hour)",
+        "default": 1,
+        "minimum": 0,
+        "maximum": 23,
+        "advanced": true,
+        "description": "Local hour when the quiet-night baseline starts sampling."
+      },
+      "night_end_hour": {
+        "type": "integer",
+        "title": "Night window ends (hour)",
+        "default": 6,
+        "minimum": 0,
+        "maximum": 23,
+        "advanced": true,
+        "description": "Local hour when night sampling stops. Set the start later than the end to span midnight (e.g. 23 to 6)."
+      },
+      "timezone": {
+        "type": "string",
+        "title": "Timezone",
+        "placeholder": "Europe/Rome",
+        "advanced": true,
+        "description": "IANA timezone used for the night window. Leave empty to use the hub's timezone."
       }
     },
     "required": []

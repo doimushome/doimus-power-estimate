@@ -85,6 +85,18 @@ function device(id, type, state, capabilities) {
   };
 }
 
+function outlet(id, power, energy, name = "Contatore", room = "Laundry") {
+  return {
+    id,
+    name,
+    type: "outlet",
+    room,
+    plugin_id: "test",
+    capabilities: ["on", "power", "energy"],
+    state: { on: true, power, energy },
+  };
+}
+
 function boot(config = {}, devices = []) {
   freshDataDir();
   const h = harness(config, devices);
@@ -265,6 +277,180 @@ describe("testConfig", () => {
     result = await paused.action("testConfig");
     assert.strictEqual(result.ok, false);
     assert.match(result.message, /paused/);
+  });
+});
+
+describe("night baseline", () => {
+  const TZ = { timezone: "UTC" };
+
+  test("learns the night floor from the whole-home meter and asks what's always on", () => {
+    let now = Date.UTC(2026, 11, 21, 1, 0, 0);
+    const cfg = { ...TZ };
+    const h = boot(cfg, [
+      outlet("meter-1", 45, 4122.6),
+      device("lamp-1", "light", { on: true, brightness: 50 }),
+    ]);
+    plugin.__setNow(() => now);
+
+    const baselineSection = h.card().metadata.ui.sections[1];
+    assert.strictEqual(baselineSection.title, "Night baseline");
+    assert.deepStrictEqual(baselineSection.rows.map((r) => r.key), [
+      "baseline_w",
+      "baseline_window",
+      "baseline_meter",
+      "baseline_appliances",
+    ]);
+    assert.strictEqual(h.status().baseline_meter, "Contatore (auto)");
+
+    for (let i = 0; i < 35; i++) {
+      now += 60_000;
+      plugin.__tick();
+    }
+    h.emit({ deviceId: "meter-1", state: { power: 90 } });
+    for (let i = 0; i < 5; i++) {
+      now += 60_000;
+      plugin.__tick();
+    }
+    assert.strictEqual(h.status().baseline_w, "");
+
+    now = Date.UTC(2026, 11, 21, 6, 0, 0);
+    plugin.__tick();
+
+    assert.strictEqual(h.status().baseline_w, 45);
+    assert.strictEqual(h.status().baseline_window, "01:00–06:00");
+    assert.strictEqual(h.status().baseline_appliances, "Not set — add in Configure");
+    assert.strictEqual(h.subtitle(), "Night baseline 45 W — what's always on?");
+    assert.match(h.status().details, /Night baseline: 45 W \(01:00–06:00\)/);
+    assert.match(h.status().details, /Last night: 45 W on 2026-12-21/);
+
+    cfg.always_on_appliances = ["fridge", "modem", "robot"];
+    plugin.setConfig(cfg);
+    assert.strictEqual(h.subtitle(), "Night baseline 45 W — fridge, modem, robot");
+    assert.strictEqual(h.status().baseline_appliances, "fridge, modem, robot");
+    assert.match(h.status().details, /Always on at night: fridge, modem, robot/);
+  });
+
+  test("a window spanning midnight keys the night to its start date", () => {
+    let now = Date.UTC(2026, 11, 21, 23, 30, 0);
+    const h = boot({ ...TZ, night_start_hour: 23, night_end_hour: 6 }, [outlet("meter-1", 50, 10)]);
+    plugin.__setNow(() => now);
+
+    for (let i = 0; i < 20; i++) {
+      now += 60_000;
+      plugin.__tick();
+    }
+    now = Date.UTC(2026, 11, 22, 0, 5, 0);
+    for (let i = 0; i < 25; i++) {
+      now += 60_000;
+      plugin.__tick();
+    }
+    now = Date.UTC(2026, 11, 22, 6, 0, 0);
+    plugin.__tick();
+
+    assert.strictEqual(h.status().baseline_w, 50);
+    assert.match(h.status().details, /Last night: 50 W on 2026-12-21/);
+  });
+
+  test("respects the configured meter over the highest-energy one", () => {
+    let now = Date.UTC(2026, 11, 21, 2, 0, 0);
+    const h = boot({ ...TZ, house_meter: "plug-1" }, [
+      outlet("meter-1", 80, 5000),
+      outlet("plug-1", 20, 30, "Plug"),
+    ]);
+    plugin.__setNow(() => now);
+    for (let i = 0; i < 35; i++) {
+      now += 60_000;
+      plugin.__tick();
+    }
+    now = Date.UTC(2026, 11, 21, 6, 0, 0);
+    plugin.__tick();
+
+    assert.strictEqual(h.status().baseline_w, 20);
+    assert.strictEqual(h.status().baseline_meter, "Plug");
+  });
+
+  test("rolling baseline is the median of the recent nights", () => {
+    let now = Date.UTC(2026, 11, 21, 1, 0, 0);
+    const h = boot({ ...TZ }, [outlet("meter-1", 45, 100)]);
+    plugin.__setNow(() => now);
+
+    for (let i = 0; i < 35; i++) {
+      now += 60_000;
+      plugin.__tick();
+    }
+    now = Date.UTC(2026, 11, 21, 6, 0, 0);
+    plugin.__tick();
+    assert.strictEqual(h.status().baseline_w, 45);
+
+    h.emit({ deviceId: "meter-1", state: { power: 55 } });
+    now = Date.UTC(2026, 11, 22, 1, 0, 0);
+    for (let i = 0; i < 35; i++) {
+      now += 60_000;
+      plugin.__tick();
+    }
+    now = Date.UTC(2026, 11, 22, 6, 0, 0);
+    plugin.__tick();
+
+    assert.strictEqual(h.status().baseline_w, 50);
+    assert.match(h.status().details, /Last night: 55 W on 2026-12-22/);
+  });
+
+  test("ignores a night with too few samples and says it is still learning", () => {
+    let now = Date.UTC(2026, 11, 21, 5, 30, 0);
+    const h = boot({ ...TZ }, [outlet("meter-1", 45, 100)]);
+    plugin.__setNow(() => now);
+    for (let i = 0; i < 10; i++) {
+      now += 60_000;
+      plugin.__tick();
+    }
+    now = Date.UTC(2026, 11, 21, 6, 0, 0);
+    plugin.__tick();
+
+    assert.strictEqual(h.status().baseline_w, "");
+    assert.match(h.status().details, /Night baseline: learning/);
+    assert.strictEqual(h.subtitle(), "No un-metered lights, fans or speakers found");
+  });
+
+  test("a restart mid-night keeps the samples already collected", () => {
+    let now = Date.UTC(2026, 11, 21, 1, 0, 0);
+    const cfg = { ...TZ };
+    const devices = [outlet("meter-1", 45, 100)];
+    const h = boot(cfg, devices);
+    plugin.__setNow(() => now);
+    for (let i = 0; i < 35; i++) {
+      now += 60_000;
+      plugin.__tick();
+    }
+    plugin.stop();
+
+    const restarted = harness(cfg, devices);
+    plugin.start(cfg, restarted.api);
+    plugin.__setNow(() => now);
+    now += 60_000;
+    plugin.__tick();
+    now = Date.UTC(2026, 11, 21, 6, 0, 0);
+    plugin.__tick();
+
+    assert.strictEqual(restarted.status().baseline_w, 45);
+    assert.match(restarted.status().details, /Last night: 45 W on 2026-12-21/);
+  });
+
+  test("discover lists power-reporting devices for the meter picker", async () => {
+    const h = boot({ ...TZ }, [
+      outlet("meter-1", 43, 4122.6),
+      device("lamp-1", "light", { on: true, brightness: 50 }),
+      { ...outlet("solar-1", 100, 900, "Solar"), metadata: { energy_role: "production" } },
+      { ...outlet("virtual-1", 10, 10, "Virtual power"), metadata: { virtual: true } },
+    ]);
+    const result = await h.action("discover", { kind: "house_meter" });
+    assert.deepStrictEqual(result.candidates.map((c) => c.value), ["meter-1"]);
+    assert.strictEqual(result.candidates[0].label, "Contatore · Laundry · 43 W");
+  });
+
+  test("no power meter on the hub explains what to do", () => {
+    const h = boot({ ...TZ }, [device("lamp-1", "light", { on: true, brightness: 50 })]);
+    assert.strictEqual(h.status().baseline_meter, "No meter found — pick one in Configure");
+    assert.match(h.status().details, /no whole-home power meter found/);
   });
 });
 
