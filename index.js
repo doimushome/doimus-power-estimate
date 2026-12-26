@@ -18,7 +18,6 @@ const BASELINE_MAX_NIGHTS = 14;
 const BASELINE_WINDOW_NIGHTS = 7;
 const BASELINE_LOW_QUARTER = 0.25;
 const BASELINE_SAMPLE_GAP_MS = 30 * 1000;
-const BASELINE_MAX_SAMPLES = 2000;
 
 const STATUS_UI = {
   sections: [
@@ -66,13 +65,7 @@ function loadData() {
     const nights = Array.isArray(saved.nights)
       ? saved.nights
           .filter((n) => n && typeof n.date === "string" && Number.isFinite(Number(n.baselineW)))
-          .map((n) => ({
-            date: n.date,
-            baselineW: Number(n.baselineW),
-            avgW: Number.isFinite(Number(n.avgW)) ? Number(n.avgW) : Number(n.baselineW),
-            minW: Number.isFinite(Number(n.minW)) ? Number(n.minW) : Number(n.baselineW),
-            samples: Number.isFinite(Number(n.samples)) ? Number(n.samples) : 0,
-          }))
+          .map((n) => ({ date: n.date, baselineW: Number(n.baselineW) }))
       : [];
     const night =
       saved.night && typeof saved.night.key === "string" && Array.isArray(saved.night.samples)
@@ -154,7 +147,7 @@ function noteMirror(current, device) {
   if (!id || id === STATUS_ID) return null;
   let entry = current.mirror.get(id);
   if (!entry) {
-    entry = { id, name: "", type: "", room: "", capabilities: [], state: {}, virtual: false, kind: "", role: "" };
+    entry = { id, name: "", type: "", room: "", capabilities: [], state: {}, virtual: false, role: "" };
     current.mirror.set(id, entry);
   }
   if (device.name !== undefined) entry.name = String(device.name);
@@ -162,9 +155,6 @@ function noteMirror(current, device) {
   if (typeof device.room === "string") entry.room = device.room.trim();
   if (device.metadata && device.metadata.virtual !== undefined) {
     entry.virtual = Boolean(device.metadata.virtual);
-  }
-  if (device.metadata && device.metadata.kind !== undefined) {
-    entry.kind = String(device.metadata.kind);
   }
   if (device.metadata) {
     const role =
@@ -245,7 +235,7 @@ function energyOf(entry) {
 }
 
 function isHouseMeterCandidate(entry) {
-  if (!entry || entry.virtual || entry.kind === "intelligence") return false;
+  if (!entry || entry.virtual) return false;
   if (entry.role === "production") return false;
   return powerOf(entry) !== null;
 }
@@ -281,38 +271,33 @@ function localParts(now, timezone) {
       month: "2-digit",
       day: "2-digit",
       hour: "2-digit",
-      minute: "2-digit",
       hour12: false,
     }).formatToParts(new Date(now));
     const pick = (type) => parts.find((p) => p.type === type).value;
-    const hour = Number(pick("hour")) % 24;
-    return {
-      date: `${pick("year")}-${pick("month")}-${pick("day")}`,
-      minutes: hour * 60 + Number(pick("minute")),
-    };
+    return { date: `${pick("year")}-${pick("month")}-${pick("day")}`, hour: Number(pick("hour")) % 24 };
   } catch {
     const d = new Date(now);
     return {
       date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
-      minutes: d.getHours() * 60 + d.getMinutes(),
+      hour: d.getHours(),
     };
   }
 }
 
 function previousDate(date) {
-  const [y, m, d] = date.split("-").map(Number);
-  const t = new Date(Date.UTC(y, m - 1, d) - 86400000);
-  return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}`;
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
 }
 
 function nightWindowAt(now, cfg) {
-  const { date, minutes } = localParts(now, cfg.timezone);
-  const start = cfg.nightStartHour * 60;
-  const end = cfg.nightEndHour * 60;
-  if (start === end) return { key: date, inWindow: false };
+  const { date, hour } = localParts(now, cfg.timezone);
+  const start = cfg.nightStartHour;
+  const end = cfg.nightEndHour;
   const wraps = start > end;
-  const inWindow = wraps ? minutes >= start || minutes < end : minutes >= start && minutes < end;
-  const key = wraps && minutes < end ? previousDate(date) : date;
+  const inWindow =
+    start !== end && (wraps ? hour >= start || hour < end : hour >= start && hour < end);
+  const key = wraps && hour < end ? previousDate(date) : date;
   return { key, inWindow };
 }
 
@@ -337,7 +322,6 @@ function baselineView(current) {
   return {
     baselineW: rollingBaseline(nights),
     last: nights.length ? nights[nights.length - 1] : null,
-    nightsCount: nights.length,
     meter: pickHouseMeter(current),
   };
 }
@@ -356,16 +340,10 @@ function finalizeNight(current) {
   }
   const sorted = night.samples.slice().sort((a, b) => a - b);
   const lowCount = Math.max(1, Math.round(sorted.length * BASELINE_LOW_QUARTER));
-  let lowSum = 0;
-  for (let i = 0; i < lowCount; i++) lowSum += sorted[i];
-  let total = 0;
-  for (const value of sorted) total += value;
+  const low = sorted.slice(0, lowCount);
   const record = {
     date: night.key,
-    baselineW: round(lowSum / lowCount, 1),
-    avgW: round(total / sorted.length, 1),
-    minW: round(sorted[0], 1),
-    samples: sorted.length,
+    baselineW: round(low.reduce((sum, value) => sum + value, 0) / low.length, 1),
   };
   const nights = (current.data.nights || []).filter((n) => n && n.date !== record.date);
   nights.push(record);
@@ -373,7 +351,7 @@ function finalizeNight(current) {
   saveData(current.data);
   log(
     "info",
-    `Night baseline ${record.date}: ${record.baselineW} W (lowest ${lowCount} of ${record.samples} samples, avg ${record.avgW} W)`
+    `Night baseline ${record.date}: ${record.baselineW} W (lowest ${lowCount} of ${sorted.length} samples)`
   );
 }
 
@@ -402,7 +380,6 @@ function sampleNight(current, at) {
     current.night = { key: window.key, lastAt: 0, samples: [] };
   }
   current.night.samples.push(round(watts, 1));
-  if (current.night.samples.length > BASELINE_MAX_SAMPLES) current.night.samples.shift();
   current.night.lastAt = at;
   current.data.night = { key: current.night.key, samples: current.night.samples.slice() };
   saveData(current.data);
@@ -475,9 +452,8 @@ function viewFor(current) {
 
 function subtitleFor(current, view, base) {
   if (!current.enabled) return "Paused — power estimation is off";
-  const resolvedBase = base || baselineView(current);
-  if (resolvedBase.baselineW !== null) {
-    const watts = Math.round(resolvedBase.baselineW);
+  if (base.baselineW !== null) {
+    const watts = Math.round(base.baselineW);
     if (current.cfg.appliances.length) {
       return `Night baseline ${watts} W — ${current.cfg.appliances.slice(0, 3).join(", ")}`;
     }
@@ -537,12 +513,8 @@ function baselinePatch(current, base) {
   };
 }
 
-function discoverCandidates(current, params) {
+function discoverCandidates(current) {
   if (!current) return { candidates: [], message: "Plugin is not running." };
-  const kind = params && params.kind !== undefined ? String(params.kind) : "";
-  if (kind && kind !== "house_meter") {
-    return { candidates: [], message: `Unknown discovery kind: ${kind}` };
-  }
   const candidates = houseMeterCandidates(current.mirror).map(({ entry, watts }) => ({
     value: entry.id,
     label: [labelFor(entry), entry.room, `${Math.round(watts)} W`].filter(Boolean).join(" · "),
@@ -678,9 +650,9 @@ function start(config, api) {
   );
 
   state.disposers.push(
-    api.onAction((action, params) => {
+    api.onAction((action) => {
       const current = state;
-      if (action === "discover") return discoverCandidates(current, params);
+      if (action === "discover") return discoverCandidates(current);
       if (action !== "testConfig") throw new Error(`unknown action: ${action}`);
       if (!current) return { ok: false, message: "Plugin is not running." };
       if (!current.enabled) {
